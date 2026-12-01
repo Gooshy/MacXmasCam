@@ -56,8 +56,8 @@ Everything runs on-device. XmasCam makes no network connections.
    `/Applications` (macOS only installs camera extensions from there) and opens it. The first
    time, Xcode may register your Mac as a development device on your account.
 
-4. **Install the virtual camera.** In the app's *Snow* tab, click **Install** under
-   *Virtual camera*, then approve it in
+4. **Install the virtual camera.** In the app's **Setup** tab, follow the checklist: click
+   **Install**, then **Open** to approve it in
    *System Settings → General → Login Items & Extensions → Camera Extensions*.
 
 5. **Pick "XmasCam" as your camera** in your meeting app. Keep the XmasCam app running: it
@@ -68,36 +68,41 @@ Everything runs on-device. XmasCam makes no network connections.
 
 ## Using it
 
+The status card at the top of the sidebar shows whether the virtual camera is live.
+
 ### Snow tab
 
 | Control | What it does |
 |---|---|
-| Intensity, Wind, Flake size | How much snow falls, which way it drifts, and how big the flakes are |
-| Accumulation | How quickly landed snow builds up |
-| Stickiness | High gives steep, clumpy drifts. Low lets snow slide off |
-| Melt | Slowly erodes piles so they reach a balance instead of growing forever |
-| Surface sensitivity | How readily edges in your room count as surfaces |
-| Snow settles on me | Off by default. Turn it on for snow on your head and shoulders |
-| Show detected surfaces & hands | Debug overlay: surfaces in red, tracked hand joints in green |
-| Corner drifts / Drift size | The snow banks in the bottom corners |
-| Fast-forward 1 min | Instantly settle a minute's worth of snow, handy just before a call |
-| Re-learn room | Forget the room and learn it again, for example after moving the camera |
+| **Weather presets** | One click for Flurry, Steady, Heavy or Blizzard |
+| Amount, Flake size, Wind | How much snow falls, how big the flakes are, and which way it blows |
+| Build-up speed | How quickly landed snow builds up |
+| Pile shape | From *powdery* (slides off) to *sticky* (tall, clumpy drifts) |
+| Melting | Slowly erodes piles so they reach a balance instead of growing forever |
+| Snow for a minute | Instantly settle a minute's worth of snow, handy just before a call |
+| Corner drifts | Snow banks in the bottom corners that build while it snows. Push them with your hands |
+| Fine-tune → Surface detection | How readily edges in your room count as surfaces |
+| Fine-tune → Highlight surfaces & hands | Debug overlay: surfaces in red, tracked hand joints in green |
+| Fine-tune → Let snow land on me | Off by default. Turn it on for snow on your head and shoulders |
+| Fine-tune → Re-learn the room | Forget the room and learn it again, for example after moving the camera |
 
-**For the best surface detection**, step out of shot for a few seconds after launching (or
-after *Re-learn room*) so XmasCam can see the whole room. Parts of the room it has never seen
-clearly, such as directly behind you, won't collect snow until it sees them.
+### Setup tab
+
+Virtual camera install checklist, camera source, preview mirroring and frame rate.
 
 ### Decorations tab
 
-- **Lights round an object…**: click the object (a picture, a guitar, a lamp). XmasCam uses
+Pick a tool under *Add to the scene*, then click or drag in the preview:
+
+- **Around an object**: click the object (a picture, a guitar, a lamp). XmasCam uses
   Vision's subject lifting to find its outline and strings lights all the way round it.
-- **Lights in a rectangle…**: drag a box (round a picture frame, a window, a shelf) and
+- **Rectangle**: drag a box (round a picture frame, a window, a shelf) and
   lights run neatly round its edge.
-- **Lights along points…**: click points along any path. The wire hangs between them.
+- **Follow points**: click points along any path. The wire hangs between them.
   Click the first point again to close a loop.
-- **Lights wrapped round something…**: click from one end of a guitar neck (or a banister,
+- **Wrap around**: click from one end of a guitar neck (or a banister,
   plant stem…) to the other. Set *Wrap thickness* to match it. Bulbs on the far side are dimmer.
-- **Hang ornaments…**: click to hang baubles. Choose a colour (or random) and a size.
+- **Ornaments**: click to hang baubles. Choose a colour (or random) and a size.
 
 Pick a light **pattern** (twinkle, flash, chase, steady, or a light show that cycles
 through them), a **colour scheme** and a **brightness**. Everything you place is listed under
@@ -160,7 +165,8 @@ use the old DAL plug-ins.
 | `XmasCam/SnowRenderer.swift` | Core Image compositing |
 | `XmasCam/VirtualCameraSink.swift` | Pushes frames to the extension via CoreMediaIO |
 | `XmasCam/ExtensionInstaller.swift` | Activates or deactivates the system extension |
-| `XmasCam/XmasCamApp.swift` | SwiftUI UI, preview and click handling |
+| `XmasCam/XmasCamApp.swift` | Window layout, preview and click handling |
+| `XmasCam/SettingsViews.swift` | The sidebar: tabs, presets, sliders, decoration tools |
 | `XmasCamExtension/ExtensionProvider.swift` | The camera extension: device, source and sink streams, placeholder frame |
 | `project.yml` | XcodeGen project definition. Edit this, not the generated `.xcodeproj` |
 | `Config/` | Shared and local (gitignored) build settings |
