@@ -30,9 +30,9 @@ final class VirtualCameraSink {
         // Let CoreMediaIO deliver notifications on its own thread (otherwise this process's view of
         // devices can go stale, e.g. after the extension is updated), and watch for device changes.
         var runLoopAddress = address(0x726E_6C70) // kCMIOHardwarePropertyRunLoop ('rnlp'), not exposed to Swift
-        var runLoop: CFRunLoop? = nil
+        var noRunLoop: OpaquePointer? = nil      // a NULL CFRunLoopRef
         CMIOObjectSetPropertyData(CMIOObjectID(kCMIOObjectSystemObject), &runLoopAddress, 0, nil,
-                                  UInt32(MemoryLayout<CFRunLoop?>.size), &runLoop)
+                                  UInt32(MemoryLayout<OpaquePointer?>.size), &noRunLoop)
         var devicesAddress = address(kCMIOHardwarePropertyDevices)
         CMIOObjectAddPropertyListenerBlock(CMIOObjectID(kCMIOObjectSystemObject), &devicesAddress, nil) { [devicesChanged] _, _ in
             devicesChanged.withLock { $0 = true }

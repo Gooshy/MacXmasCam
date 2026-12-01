@@ -16,3 +16,6 @@ Config/Local.xcconfig
 .DS_Store
 xcuserdata/
 *.xcuserstate
+
+# Release builds
+dist/
