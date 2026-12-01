@@ -117,6 +117,31 @@ between launches.
 
 Decorations are pinned to positions in the frame, so if you move the camera, place them again.
 
+### Santa's sleigh
+
+Every now and again Santa flies across the back of the room on a gentle S-curve. The reindeer
+gallop in pairs and follow the curve one after another, Rudolph's nose glows, and a sparkle trail
+streams from the sleigh. Use **Fly now** to summon him on cue. You can also set how often he
+appears, his size, speed, the amount of sparkle, how many reindeer pull the sleigh, and whether
+Rudolph leads.
+
+### Turning effects on and off (Stream Deck, keyboard, scripts)
+
+The switch at the top of the sidebar turns every effect on or off, fading over half a second.
+When effects are off, your camera passes straight through. It also works from anywhere:
+
+| How | Toggle effects | Fly the sleigh |
+|---|---|---|
+| Global shortcut (works in any app) | ⌃⌥⌘E | ⌃⌥⌘F |
+| URL (`open -g …` from a script) | `xmascam://toggle` (or `on`, `off`) | `xmascam://fly` |
+| Menu bar | ❄︎ → Effects | ❄︎ → Fly the sleigh now |
+
+**Stream Deck:** add a **Hotkey** action (*System → Hotkey*) and press ⌃⌥⌘E. Add another for
+⌃⌥⌘F to summon Santa. This keeps XmasCam in the background. The Stream Deck *Website*/*Open*
+actions also work with the `xmascam://` URLs, but may bring XmasCam to the front.
+
+XmasCam keeps running from the menu bar when you close its window.
+
 ## How it works
 
 ```
@@ -168,6 +193,8 @@ use the old DAL plug-ins.
 | `XmasCam/SnowSimulation.swift` | Room learning, surface detection, flakes and settled snow; `SnowParams` |
 | `XmasCam/CornerDrifts.swift` | Corner snow banks and hand ploughing |
 | `XmasCam/Lights.swift` | Light string layout and animation, ornaments |
+| `XmasCam/SantaSleigh.swift` | Santa, sleigh and reindeer artwork, flight path, sparkle trail |
+| `XmasCam/RemoteControl.swift` | Master switch controls: global hotkeys, `xmascam://` URLs, menu bar |
 | `XmasCam/SnowRenderer.swift` | Core Image compositing |
 | `XmasCam/VirtualCameraSink.swift` | Pushes frames to the extension via CoreMediaIO |
 | `XmasCam/ExtensionInstaller.swift` | Activates or deactivates the system extension |

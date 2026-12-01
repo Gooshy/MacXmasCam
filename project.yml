@@ -32,6 +32,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.video
+        CFBundleURLTypes:
+          - CFBundleURLName: XmasCam remote control
+            CFBundleURLSchemes: [xmascam]
         NSCameraUsageDescription: XmasCam reads your webcam to add falling snow, then sends the result to the XmasCam virtual camera.
     entitlements:
       path: XmasCam/XmasCam.entitlements

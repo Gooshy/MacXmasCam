@@ -10,7 +10,7 @@ import os.log
 //  * a *source* stream that meeting apps (Zoom, Teams, Meet…) read from
 //  * a *sink* stream that the XmasCam app writes processed frames into
 // Frames arriving on the sink are forwarded straight to the source. When the
-// app isn't running, a placeholder frame is shown instead.
+// app isn't running (no frames from it for 0.5 s), a placeholder frame is shown instead.
 
 let kFrameRate: Int32 = 30
 let kWidth: Int32 = 1280

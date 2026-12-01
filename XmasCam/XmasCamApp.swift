@@ -3,17 +3,21 @@ import SwiftUI
 
 @main
 struct XmasCamApp: App {
-    @StateObject private var pipeline = CameraPipeline()
-    @StateObject private var installer = ExtensionInstaller()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
         Window("XmasCam", id: "main") {
             ContentView()
-                .environmentObject(pipeline)
-                .environmentObject(installer)
-                .onAppear { pipeline.start() }
+                .environmentObject(appDelegate.pipeline)
+                .environmentObject(appDelegate.installer)
         }
         .defaultSize(width: 1280, height: 760)
+
+        MenuBarExtra {
+            MenuBarContent(pipeline: appDelegate.pipeline)
+        } label: {
+            MenuBarIcon(pipeline: appDelegate.pipeline)
+        }
     }
 }
 
@@ -44,6 +48,14 @@ struct ContentView: View {
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                if !pipeline.params.effectsOn {
+                    Label("Effects off · ⌃⌥⌘E", systemImage: "snowflake.slash")
+                        .font(.callout.weight(.semibold))
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.top, 16)
                 }
 
                 if let hint = editHint {

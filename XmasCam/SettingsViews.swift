@@ -38,8 +38,10 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            StatusBanner(tab: $tab)
+            EffectsSwitch()
                 .padding([.horizontal, .top], 14)
+            StatusBanner(tab: $tab)
+                .padding([.horizontal, .top], 10)
             TabBar(selection: $tab)
                 .padding(14)
             Divider()
@@ -394,6 +396,8 @@ struct DecorationsTab: View {
                        describe: NiceSlider.levels(["Dim", "Soft", "Bright", "Dazzling"]))
         }
 
+        SleighCard()
+
         if pipeline.editMode == .none {
             Card(title: "Add to the scene", icon: "plus", tint: .pine) {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
@@ -735,5 +739,67 @@ struct Step<Accessory: View>: View {
                 accessory.controlSize(.small)
             }
         }
+    }
+}
+
+// MARK: - Santa's sleigh
+
+struct SleighCard: View {
+    @EnvironmentObject var pipeline: CameraPipeline
+
+    var body: some View {
+        Card(title: "Santa's sleigh", icon: "gift.fill", tint: .festive, isOn: $pipeline.params.sleighEnabled) {
+            Button { pipeline.flySleighNow() } label: {
+                Label("Fly now", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent).tint(.festive)
+            NiceSlider(title: "How often", value: $pipeline.params.sleighFrequency, low: "Rarely", high: "Often") { v in
+                let seconds = Int(300 - 270 * v)
+                return seconds >= 90 ? "About every \(Int((Double(seconds) / 60).rounded())) min" : "About every \(seconds) s"
+            }
+            NiceSlider(title: "Size", value: $pipeline.params.sleighSize, low: "sf:minus", high: "sf:plus",
+                       describe: NiceSlider.levels(["Far away", "Small", "Medium", "Large", "Close"]))
+            NiceSlider(title: "Speed", value: $pipeline.params.sleighSpeed, low: "sf:tortoise", high: "sf:hare",
+                       describe: NiceSlider.levels(["Leisurely", "Steady", "Brisk", "Dashing"]))
+            NiceSlider(title: "Sparkle trail", value: $pipeline.params.sleighSparkle, low: "sf:sparkle", high: "sf:sparkles",
+                       describe: NiceSlider.levels(["Faint", "Twinkly", "Magical", "Dazzling"]))
+            Stepper(value: $pipeline.params.reindeerCount, in: 0...8, step: 2) {
+                HStack {
+                    Text("Reindeer").font(.callout)
+                    Spacer()
+                    Text("\(pipeline.params.reindeerCount)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            Toggle("Rudolph leads the way", isOn: $pipeline.params.rudolph)
+        }
+    }
+}
+
+// MARK: - Master switch
+
+struct EffectsSwitch: View {
+    @EnvironmentObject var pipeline: CameraPipeline
+
+    var body: some View {
+        let on = pipeline.params.effectsOn
+        HStack(spacing: 12) {
+            Image(systemName: on ? "snowflake" : "snowflake.slash")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(on ? Color.white : Color.secondary)
+                .frame(width: 40, height: 40)
+                .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.ice : Color.primary.opacity(0.08)))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(on ? "Effects on" : "Effects off").font(.headline)
+                Text("⌃⌥⌘E · Stream Deck: Hotkey or xmascam://toggle")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            Spacer()
+            Toggle("", isOn: $pipeline.params.effectsOn)
+                .toggleStyle(.switch).labelsHidden()
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.cardBackground))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(on ? Color.ice.opacity(0.6) : Color.cardBorder.opacity(0.6)))
+        .animation(.easeInOut(duration: 0.2), value: on)
     }
 }

@@ -185,7 +185,7 @@ final class SnowRenderer {
     }
 
     func compose(camera: CIImage, mask: CIImage, sim: SnowSimulation, drifts: CornerDrifts,
-                 lightStrings: [LightString], ornaments: [Ornament], time: Float, hands: [HandCircle], params: SnowParams) -> CVPixelBuffer? {
+                 lightStrings: [LightString], ornaments: [Ornament], sleigh: SantaSleigh, time: Float, mix: Float, hands: [HandCircle], params: SnowParams) -> CVPixelBuffer? {
         let R = bounds
         let clear = CIImage(color: .clear).cropped(to: R)
 
@@ -212,6 +212,16 @@ final class SnowRenderer {
                 .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: glow])
                 .cropped(to: R)
         }
+        // Santa flies across the room: behind you and the falling snow, in front of the wall.
+        let (sleighArt, sleighGlow) = sleigh.draw()
+        if let sleighArt { background = CIImage(cgImage: sleighArt).composited(over: background) }
+        if let sleighGlow {
+            let sparkles = CIImage(cgImage: sleighGlow)
+            let bloom = sparkles.clampedToExtent().applyingGaussianBlur(sigma: 7).cropped(to: R)
+            background = sparkles.composited(over: background)
+                .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: bloom])
+                .cropped(to: R)
+        }
         background = drawFlakes(sim.flakes, into: backContext, sizeScale: 0.5 * pow(4, CGFloat(params.flakeSize)), time: time).composited(over: background)
 
         // Put you back on top.
@@ -236,11 +246,24 @@ final class SnowRenderer {
             }
         }
 
+        // Fading effects in/out with the master switch.
+        if mix < 0.999 {
+            result = camera.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: result,
+                                                                                kCIInputTimeKey: max(0, mix)])
+        }
+        return render(result)
+    }
+
+    /// Plain camera, for when effects are switched off.
+    func passthrough(camera: CIImage) -> CVPixelBuffer? { render(camera) }
+
+    private func render(_ image: CIImage) -> CVPixelBuffer? {
+        let R = bounds
         guard let pool else { return nil }
         var out: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &out)
         guard let out else { return nil }
-        ciContext.render(result.cropped(to: R), to: out, bounds: R, colorSpace: sRGB)
+        ciContext.render(image.cropped(to: R), to: out, bounds: R, colorSpace: sRGB)
         return out
     }
 }

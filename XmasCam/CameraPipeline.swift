@@ -64,6 +64,7 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
     private let renderer = SnowRenderer(simWidth: 320, simHeight: 180)
     private let drifts = CornerDrifts(columns: 320, frameSize: CGSize(width: 1280, height: 720))
     private let sink = VirtualCameraSink()
+    private let sleigh = SantaSleigh(size: CGSize(width: 1280, height: 720))
     private let handPose: VNDetectHumanHandPoseRequest = {
         let r = VNDetectHumanHandPoseRequest()
         r.maximumHandCount = 2
@@ -79,6 +80,7 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
     private let sequenceHandler = VNSequenceRequestHandler()
 
     private var started = false
+    private var effectsMix: Float = 1
     private let visionQueue = DispatchQueue(label: "xmascam.vision", qos: .userInitiated)
     private let visionLock = NSLock()
     private var visionBusy = false
@@ -177,6 +179,8 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
     }
 
     // MARK: Simulation controls
+
+    func flySleighNow() { videoQueue.async { self.sleigh.launchNow() } }
 
     func resetSnow() { videoQueue.async { self.sim.reset(); self.drifts.clear() } }
     func relearnRoom() { videoQueue.async { self.sim.relearnScene(); self.sim.reset() } }
@@ -434,6 +438,19 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
         let dt = lastFrameTime == 0 ? 1.0 / 30.0 : min(max(now - lastFrameTime, 1.0 / 120.0), 0.1)
         lastFrameTime = now
 
+        // Master switch: fade effects over half a second; when fully off, pass the camera straight
+        // through and skip all the work (the snow and decorations stay as they were).
+        let target: Float = p.effectsOn ? 1 : 0
+        let fadeStep = Float(dt) / 0.5
+        effectsMix = effectsMix < target ? min(target, effectsMix + fadeStep) : max(target, effectsMix - fadeStep)
+        if effectsMix <= 0 {
+            if let out = renderer.passthrough(camera: renderer.aspectFill(CIImage(cvPixelBuffer: pixelBuffer))),
+               let frame = makeSampleBuffer(out) {
+                deliver(frame, now: now)
+            }
+            return
+        }
+
         var marks: [CFTimeInterval] = [CACurrentMediaTime()]
         // 1. Where is the person? Vision runs on its own queue (it's the slowest step) and we use
         //    its most recent result, so it never holds up the frame rate.
@@ -462,11 +479,12 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
         let hands = p.cornerDrifts ? latestHands : []
         if p.cornerDrifts { drifts.step(params: p, hands: hands, dt: Float(dt)) }
         lightsTime += Float(dt)
+        sleigh.step(params: p, dt: Float(dt))
         marks.append(CACurrentMediaTime())
 
         // 4. Composite and ship.
         guard let out = renderer.compose(camera: camera, mask: mask, sim: sim, drifts: drifts,
-                                         lightStrings: lightStrings, ornaments: ornaments, time: lightsTime, hands: hands, params: p),
+                                         lightStrings: lightStrings, ornaments: ornaments, sleigh: sleigh, time: lightsTime, mix: effectsMix, hands: hands, params: p),
               let frame = makeSampleBuffer(out) else { return }
         marks.append(CACurrentMediaTime())
         for k in 0..<4 { stageTimes[k] += marks[k + 1] - marks[k] }
@@ -478,6 +496,11 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
             perfLog.notice("timing ms visionAsync=\(visionMs, privacy: .public) wait=\(ms[0], privacy: .public) sample=\(ms[1], privacy: .public) sim=\(ms[2], privacy: .public) compose=\(ms[3], privacy: .public) frameInterval=\(interval, privacy: .public)")
             stageTimes = [0, 0, 0, 0]; stageFrames = 0; lastTimingLog = now
         }
+        deliver(frame, now: now)
+    }
+
+    /// Send a finished frame to the virtual camera and the preview.
+    private func deliver(_ frame: CMSampleBuffer, now: CFTimeInterval) {
         sink.send(frame)
 
         let videoRenderer = displayLayer.sampleBufferRenderer

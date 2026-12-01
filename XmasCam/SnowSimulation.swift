@@ -2,6 +2,7 @@ import Foundation
 
 /// User-tunable knobs. All 0…1 unless noted.
 struct SnowParams: Equatable, Codable {
+    var effectsOn = true              // master switch for everything
     var intensity: Float = 0.5        // how much snow falls
     var accumulation: Float = 0.35    // how quickly landed snow builds up
     var sensitivity: Float = 0.5      // how readily edges in the room count as surfaces
@@ -23,6 +24,15 @@ struct SnowParams: Equatable, Codable {
     var lightPattern: LightPattern = .show
     var lightColors: LightColors = .classic
     var lightBrightness: Float = 0.85
+
+    // Santa's sleigh
+    var sleighEnabled = true
+    var sleighFrequency: Float = 0.5     // 0 = about every 5 min, 1 = about every 30 s
+    var sleighSize: Float = 0.5
+    var sleighSpeed: Float = 0.5
+    var sleighSparkle: Float = 0.7
+    var reindeerCount = 4
+    var rudolph = true
 }
 
 struct XorShift {
