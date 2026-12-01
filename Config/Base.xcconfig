@@ -1,0 +1,11 @@
+// Shared build settings. Do not put personal values here: copy
+// Local.xcconfig.example to Local.xcconfig (gitignored) and edit that.
+
+// Reverse-DNS prefix for the app and extension bundle IDs. Must be unique to you,
+// e.g. com.yourname.xmascam
+XMASCAM_BUNDLE_PREFIX = com.example.xmascam
+
+// Your Apple Developer Team ID (Xcode → Settings → Accounts, or developer.apple.com → Membership).
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

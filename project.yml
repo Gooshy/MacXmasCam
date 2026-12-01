@@ -1,0 +1,69 @@
+name: XmasCam
+options:
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+
+# Team ID and bundle ID prefix live in Config/Local.xcconfig (gitignored). See README.
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+
+settings:
+  base:
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.0"
+
+targets:
+  XmasCam:
+    type: application
+    platform: macOS
+    sources: [XmasCam]
+    scheme: {}
+    info:
+      path: XmasCam/Info.plist
+      properties:
+        CFBundleDisplayName: XmasCam
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.video
+        NSCameraUsageDescription: XmasCam reads your webcam to add falling snow, then sends the result to the XmasCam virtual camera.
+    entitlements:
+      path: XmasCam/XmasCam.entitlements
+      properties:
+        com.apple.developer.system-extension.install: true
+        com.apple.security.device.camera: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(XMASCAM_BUNDLE_PREFIX).XmasCam
+    dependencies:
+      - target: XmasCamExtension
+        embed: true
+
+  XmasCamExtension:
+    type: system-extension
+    platform: macOS
+    sources: [XmasCamExtension]
+    info:
+      path: XmasCamExtension/Info.plist
+      properties:
+        CFBundleDisplayName: XmasCam Camera
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CMIOExtension:
+          CMIOExtensionMachServiceName: $(TeamIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
+    entitlements:
+      path: XmasCamExtension/XmasCamExtension.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.application-groups:
+          - $(TeamIdentifierPrefix)$(XMASCAM_BUNDLE_PREFIX).XmasCam
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(XMASCAM_BUNDLE_PREFIX).XmasCam.Extension
+        PRODUCT_NAME: $(XMASCAM_BUNDLE_PREFIX).XmasCam.Extension
+        SKIP_INSTALL: YES

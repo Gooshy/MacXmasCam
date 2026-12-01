@@ -1,0 +1,422 @@
+import AVFoundation
+import Combine
+import CoreImage
+import QuartzCore
+import Vision
+
+/// Webcam → person segmentation → snow simulation → composite → virtual camera + preview.
+final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    @Published private(set) var cameras: [AVCaptureDevice] = []
+    @Published var selectedCameraID: String = "" {
+        didSet { if oldValue != selectedCameraID { configureSession() } }
+    }
+    @Published var params = SnowParams() {
+        didSet {
+            paramsLock.withLock { sharedParams = params }
+            if let data = try? JSONEncoder().encode(params) { UserDefaults.standard.set(data, forKey: "snowParams") }
+        }
+    }
+    @Published var lightStrings: [LightString] = [] {
+        didSet {
+            syncLights()
+            if let data = try? JSONEncoder().encode(lightStrings) { UserDefaults.standard.set(data, forKey: "lightStrings") }
+        }
+    }
+    /// The string currently being placed by clicking in the preview.
+    @Published var draftLight: LightString? { didSet { syncLights() } }
+    @Published var ornaments: [Ornament] = [] {
+        didSet {
+            syncLights()
+            if let data = try? JSONEncoder().encode(ornaments) { UserDefaults.standard.set(data, forKey: "ornaments") }
+        }
+    }
+
+    enum EditMode: Equatable { case none, draped, wrapped, outline, ornaments }
+    @Published private(set) var editMode: EditMode = .none
+    @Published private(set) var editStatus = ""
+    @Published var ornamentColor: OrnamentColor? = nil     // nil = random
+    @Published var ornamentSize: Float = 0.018
+    @Published private(set) var fps: Double = 0
+    @Published private(set) var virtualCameraConnected = false
+    @Published private(set) var cameraDenied = false
+
+    let displayLayer = AVSampleBufferDisplayLayer()
+
+    private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "xmascam.session")
+    private let videoQueue = DispatchQueue(label: "xmascam.video", qos: .userInteractive)
+    private let output = AVCaptureVideoDataOutput()
+    private let paramsLock = NSLock()
+    private var sharedParams = SnowParams()
+    private var sharedLights: [LightString] = []
+    private var sharedOrnaments: [Ornament] = []
+    private var lastPixelBuffer: CVPixelBuffer?      // video queue only; used to outline objects
+
+    private let sim = SnowSimulation(width: 320, height: 180)
+    private let renderer = SnowRenderer(simWidth: 320, simHeight: 180)
+    private let drifts = CornerDrifts(columns: 320, frameSize: CGSize(width: 1280, height: 720))
+    private let sink = VirtualCameraSink()
+    private let handPose: VNDetectHumanHandPoseRequest = {
+        let r = VNDetectHumanHandPoseRequest()
+        r.maximumHandCount = 2
+        return r
+    }()
+    private var lightsTime: Float = 0
+    private let segmentation: VNGeneratePersonSegmentationRequest = {
+        let r = VNGeneratePersonSegmentationRequest()
+        r.qualityLevel = .balanced
+        r.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        return r
+    }()
+    private let sequenceHandler = VNSequenceRequestHandler()
+
+    private var started = false
+    private var lastFrameTime: CFTimeInterval = 0
+    private var fpsFrames = 0
+    private var fpsWindowStart: CFTimeInterval = 0
+
+    override init() {
+        super.init()
+        if let data = UserDefaults.standard.data(forKey: "snowParams"),
+           let saved = Self.decodeMergingDefaults(data) {
+            params = saved
+        }
+        if let data = UserDefaults.standard.data(forKey: "lightStrings"),
+           let saved = try? JSONDecoder().decode([LightString].self, from: data) {
+            lightStrings = saved
+        }
+        if let data = UserDefaults.standard.data(forKey: "ornaments"),
+           let saved = try? JSONDecoder().decode([Ornament].self, from: data) {
+            ornaments = saved
+        }
+        paramsLock.withLock { sharedParams = params }
+        syncLights()
+        displayLayer.videoGravity = .resizeAspect
+        sink.onConnectionChange = { [weak self] connected in
+            DispatchQueue.main.async { self?.virtualCameraConnected = connected }
+        }
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        AVCaptureDevice.requestAccess(for: .video) { granted in
+            DispatchQueue.main.async {
+                guard granted else { self.cameraDenied = true; return }
+                self.refreshCameras()
+                let preferred = self.cameras.first { $0.deviceType == .builtInWideAngleCamera } ?? self.cameras.first
+                if let preferred { self.selectedCameraID = preferred.uniqueID }
+            }
+        }
+        NotificationCenter.default.addObserver(forName: AVCaptureDevice.wasConnectedNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshCameras()
+        }
+        NotificationCenter.default.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshCameras()
+        }
+    }
+
+    func refreshCameras() {
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera, .deskViewCamera],
+            mediaType: .video, position: .unspecified)
+        // Never offer our own virtual camera as an input: instant feedback loop.
+        cameras = discovery.devices.filter { !$0.localizedName.contains("XmasCam") }
+    }
+
+    /// Saved settings laid over the current defaults, so settings added in newer versions keep their defaults.
+    private static func decodeMergingDefaults(_ data: Data) -> SnowParams? {
+        guard let defaults = try? JSONEncoder().encode(SnowParams()),
+              var merged = try? JSONSerialization.jsonObject(with: defaults) as? [String: Any],
+              let saved = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        merged.merge(saved) { _, new in new }
+        guard let json = try? JSONSerialization.data(withJSONObject: merged) else { return nil }
+        return try? JSONDecoder().decode(SnowParams.self, from: json)
+    }
+
+    // MARK: Simulation controls
+
+    func resetSnow() { videoQueue.async { self.sim.reset(); self.drifts.clear() } }
+    func relearnRoom() { videoQueue.async { self.sim.relearnScene(); self.sim.reset() } }
+    func fastForward(seconds: Float) {
+        videoQueue.async {
+            let p = self.paramsLock.withLock { self.sharedParams }
+            self.sim.fastForward(seconds: seconds, params: p)
+            self.drifts.fill(size: p.driftSize)
+        }
+    }
+
+    // MARK: Lights editing
+
+    private func syncLights() {
+        var all = lightStrings
+        if let draftLight { all.append(draftLight) }
+        paramsLock.withLock { sharedLights = all; sharedOrnaments = ornaments }
+    }
+
+    func beginEditing(_ mode: EditMode) {
+        finishLights()
+        editMode = mode
+        editStatus = ""
+        if !params.lightsOn { params.lightsOn = true }
+        switch mode {
+        case .draped: beginLights(.draped)
+        case .wrapped: beginLights(.wrapped)
+        default: break
+        }
+    }
+
+    func endEditing() {
+        finishLights()
+        editMode = .none
+        editStatus = ""
+    }
+
+    func cancelEditing() {
+        draftLight = nil
+        editMode = .none
+        editStatus = ""
+    }
+
+    /// A click in the preview. `point` is normalised (0…1, origin top-left), unmirrored.
+    func handleTap(_ point: CGPoint) {
+        switch editMode {
+        case .none: break
+        case .draped, .wrapped: addDraftPoint(point)
+        case .ornaments:
+            ornaments.append(Ornament(position: point, color: ornamentColor ?? OrnamentColor.allCases.randomElement()!,
+                                      size: ornamentSize))
+        case .outline: outlineObject(at: point)
+        }
+    }
+
+    func removeLights(_ id: UUID) { lightStrings.removeAll { $0.id == id } }
+    func removeOrnament(_ id: UUID) { ornaments.removeAll { $0.id == id } }
+    func removeAllDecorations() { lightStrings = []; ornaments = [] }
+
+    /// Find the object under `point` with Vision's subject lifting, trace its outline, and string lights round it.
+    private func outlineObject(at point: CGPoint) {
+        editStatus = "Looking for an object there…"
+        videoQueue.async {
+            guard let buffer = self.lastPixelBuffer else { return }
+            let points = Self.outline(in: buffer, at: point, transform: self.renderer.fillTransform(for:),
+                                      outputSize: self.renderer.outputSize)
+            DispatchQueue.main.async {
+                guard let points, points.count >= 3 else {
+                    self.editStatus = "Couldn't pick out an object there. Try another spot, or draw the lights by hand."
+                    return
+                }
+                self.lightStrings.append(LightString(kind: .outline, points: points, closed: true))
+                self.editStatus = "Added lights round it. Click another object, or press Done."
+            }
+        }
+    }
+
+    private static func outline(in buffer: CVPixelBuffer, at point: CGPoint,
+                                transform: (CGRect) -> CGAffineTransform, outputSize: CGSize) -> [CGPoint]? {
+        let w = CGFloat(CVPixelBufferGetWidth(buffer)), h = CGFloat(CVPixelBufferGetHeight(buffer))
+        let extent = CGRect(x: 0, y: 0, width: w, height: h)
+        let toOutput = transform(extent)
+        // Output (top-left normalised) → source pixels (bottom-left).
+        let outPx = CGPoint(x: point.x * outputSize.width, y: (1 - point.y) * outputSize.height)
+        let src = outPx.applying(toOutput.inverted())
+        let nx = src.x / w, ny = src.y / h
+        guard (0...1).contains(nx), (0...1).contains(ny) else { return nil }
+
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        let handler = VNImageRequestHandler(cvPixelBuffer: buffer)
+        guard (try? handler.perform([request])) != nil, let observation = request.results?.first else { return nil }
+
+        // Which instance is under the click?
+        let instances = observation.instanceMask
+        CVPixelBufferLockBaseAddress(instances, .readOnly)
+        let mw = CVPixelBufferGetWidth(instances), mh = CVPixelBufferGetHeight(instances)
+        let mx = min(mw - 1, max(0, Int(nx * CGFloat(mw)))), my = min(mh - 1, max(0, Int((1 - ny) * CGFloat(mh))))
+        let rowBytes = CVPixelBufferGetBytesPerRow(instances)
+        var label = 0
+        if let base = CVPixelBufferGetBaseAddress(instances) {
+            // Search a small neighbourhood so clicking a thin edge still works.
+            outer: for r in 0...6 {
+                for dy in -r...r {
+                    for dx in -r...r {
+                        let x = mx + dx, y = my + dy
+                        guard x >= 0, y >= 0, x < mw, y < mh else { continue }
+                        let v = Int(base.load(fromByteOffset: y * rowBytes + x, as: UInt8.self))
+                        if v != 0 { label = v; break outer }
+                    }
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(instances, .readOnly)
+        guard label != 0,
+              let mask = try? observation.generateMask(forInstances: IndexSet(integer: label)) else { return nil }
+
+        // Trace the mask's outline.
+        let contours = VNDetectContoursRequest()
+        contours.detectsDarkOnLight = false
+        contours.maximumImageDimension = 512
+        let maskImage = CIImage(cvPixelBuffer: mask)
+        guard (try? VNImageRequestHandler(ciImage: maskImage).perform([contours])) != nil,
+              let result = contours.results?.first else { return nil }
+        guard let largest = result.topLevelContours.max(by: { $0.pointCount < $1.pointCount }),
+              let simplified = try? largest.polygonApproximation(epsilon: 0.003) else { return nil }
+
+        return simplified.normalizedPoints.map { p in
+            let o = CGPoint(x: CGFloat(p.x) * w, y: CGFloat(p.y) * h).applying(toOutput)
+            return CGPoint(x: o.x / outputSize.width, y: 1 - o.y / outputSize.height)
+        }
+    }
+
+    func beginLights(_ kind: LightString.Kind) {
+        var draft = LightString(kind: kind)
+        if kind == .wrapped, let last = lightStrings.last(where: { $0.kind == .wrapped }) { draft.wrapWidth = last.wrapWidth }
+        draftLight = draft
+        if !params.lightsOn { params.lightsOn = true }
+    }
+
+    /// `point` is normalised (0…1, origin top-left) in unmirrored output coordinates.
+    func addDraftPoint(_ point: CGPoint) {
+        guard var draft = draftLight else { return }
+        if draft.kind == .draped, draft.points.count >= 3,
+           hypot(point.x - draft.points[0].x, (point.y - draft.points[0].y) * 9 / 16) < 0.02 {
+            draft.closed = true
+            draftLight = draft
+            finishLights()
+            beginLights(.draped)     // ready for the next one
+            return
+        }
+        draft.points.append(point)
+        draftLight = draft
+    }
+
+    func undoDraftPoint() {
+        guard var draft = draftLight, !draft.points.isEmpty else { return }
+        draft.points.removeLast()
+        draftLight = draft
+    }
+
+    func finishLights() {
+        if let draft = draftLight, draft.points.count >= 2 { lightStrings.append(draft) }
+        draftLight = nil
+    }
+
+
+    // MARK: Capture
+
+    private func configureSession() {
+        let id = selectedCameraID
+        sessionQueue.async {
+            guard let device = AVCaptureDevice(uniqueID: id),
+                  let input = try? AVCaptureDeviceInput(device: device) else { return }
+            self.session.beginConfiguration()
+            self.session.inputs.forEach { self.session.removeInput($0) }
+            if self.session.canAddInput(input) { self.session.addInput(input) }
+            self.session.sessionPreset = self.session.canSetSessionPreset(.hd1280x720) ? .hd1280x720 : .high
+            if !self.session.outputs.contains(self.output) {
+                self.output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+                self.output.alwaysDiscardsLateVideoFrames = true
+                self.output.setSampleBufferDelegate(self, queue: self.videoQueue)
+                if self.session.canAddOutput(self.output) { self.session.addOutput(self.output) }
+            }
+            self.session.commitConfiguration()
+            if !self.session.isRunning { self.session.startRunning() }
+            self.videoQueue.async { self.sim.relearnScene() }
+        }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let (p, lightStrings, ornaments) = paramsLock.withLock { (sharedParams, sharedLights, sharedOrnaments) }
+        lastPixelBuffer = pixelBuffer
+
+        let now = CACurrentMediaTime()
+        let dt = lastFrameTime == 0 ? 1.0 / 30.0 : min(max(now - lastFrameTime, 1.0 / 120.0), 0.1)
+        lastFrameTime = now
+
+        // 1. Where is the person?
+        let requests: [VNRequest] = p.cornerDrifts ? [segmentation, handPose] : [segmentation]
+        try? sequenceHandler.perform(requests, on: pixelBuffer)
+        let maskBuffer = segmentation.results?.first?.pixelBuffer
+
+        // 2. Normalise camera + mask to 1280×720.
+        let source = CIImage(cvPixelBuffer: pixelBuffer)
+        let camera = renderer.aspectFill(source)
+        let mask: CIImage
+        if let maskBuffer {
+            let m = CIImage(cvPixelBuffer: maskBuffer)
+            let scaled = m.transformed(by: CGAffineTransform(scaleX: source.extent.width / m.extent.width,
+                                                             y: source.extent.height / m.extent.height))
+            mask = renderer.aspectFill(scaled)
+        } else {
+            mask = CIImage(color: .black).cropped(to: renderer.bounds)
+        }
+
+        // 3. Learn the room, step the snow.
+        renderer.sampleScene(camera: camera, mask: mask)
+        sim.updateScene(lum: renderer.lumBytes, mask: renderer.maskBytes, sensitivity: p.sensitivity)
+        sim.step(params: p, dt: Float(dt))
+        let hands = p.cornerDrifts ? handCircles(sourceExtent: source.extent) : []
+        if p.cornerDrifts { drifts.step(params: p, hands: hands, dt: Float(dt)) }
+        lightsTime += Float(dt)
+
+        // 4. Composite and ship.
+        guard let out = renderer.compose(camera: camera, mask: mask, sim: sim, drifts: drifts,
+                                         lightStrings: lightStrings, ornaments: ornaments, time: lightsTime, hands: hands, params: p),
+              let frame = makeSampleBuffer(out) else { return }
+        sink.send(frame)
+
+        let videoRenderer = displayLayer.sampleBufferRenderer
+        if videoRenderer.status == .failed { videoRenderer.flush() }
+        videoRenderer.enqueue(frame)
+
+        fpsFrames += 1
+        if now - fpsWindowStart >= 1 {
+            let value = Double(fpsFrames) / (now - fpsWindowStart)
+            fpsFrames = 0
+            fpsWindowStart = now
+            DispatchQueue.main.async { self.fps = value }
+        }
+    }
+
+    /// Every confidently-detected hand joint as a circle in output pixels.
+    private func handCircles(sourceExtent: CGRect) -> [HandCircle] {
+        guard let observations = handPose.results else { return [] }
+        let transform = renderer.fillTransform(for: sourceExtent)
+        var circles: [HandCircle] = []
+        for observation in observations {
+            guard let joints = try? observation.recognizedPoints(.all) else { continue }
+            let points = joints.values.filter { $0.confidence > 0.3 }.map {
+                CGPoint(x: $0.location.x * sourceExtent.width, y: $0.location.y * sourceExtent.height).applying(transform)
+            }
+            guard points.count >= 4 else { continue }
+            let xs = points.map(\.x), ys = points.map(\.y)
+            let span = max(xs.max()! - xs.min()!, ys.max()! - ys.min()!)
+            let radius = min(max(span * 0.22, 16), 70)
+            circles += points.map { HandCircle(center: $0, radius: radius) }
+        }
+        return circles
+    }
+
+    private func makeSampleBuffer(_ pixelBuffer: CVPixelBuffer) -> CMSampleBuffer? {
+        var format: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer,
+                                                     formatDescriptionOut: &format)
+        guard let format else { return nil }
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30),
+                                        presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+                                        decodeTimeStamp: .invalid)
+        var sampleBuffer: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer,
+                                                 formatDescription: format, sampleTiming: &timing,
+                                                 sampleBufferOut: &sampleBuffer)
+        guard let sampleBuffer else { return nil }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0 {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(dict,
+                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        return sampleBuffer
+    }
+}
