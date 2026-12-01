@@ -28,6 +28,7 @@ targets:
       path: XmasCam/Info.plist
       properties:
         CFBundleDisplayName: XmasCam
+        CFBundlePackageType: $(PRODUCT_BUNDLE_PACKAGE_TYPE)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.video
@@ -52,6 +53,8 @@ targets:
       path: XmasCamExtension/Info.plist
       properties:
         CFBundleDisplayName: XmasCam Camera
+        CFBundlePackageType: $(PRODUCT_BUNDLE_PACKAGE_TYPE)
+        NSSystemExtensionUsageDescription: Provides the XmasCam virtual camera that video-call apps can use.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CMIOExtension:

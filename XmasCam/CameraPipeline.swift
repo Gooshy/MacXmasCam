@@ -31,7 +31,7 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
         }
     }
 
-    enum EditMode: Equatable { case none, draped, wrapped, outline, ornaments }
+    enum EditMode: Equatable { case none, draped, wrapped, outline, rectangle, ornaments }
     @Published private(set) var editMode: EditMode = .none
     @Published private(set) var editStatus = ""
     @Published var ornamentColor: OrnamentColor? = nil     // nil = random
@@ -181,13 +181,23 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
     /// A click in the preview. `point` is normalised (0…1, origin top-left), unmirrored.
     func handleTap(_ point: CGPoint) {
         switch editMode {
-        case .none: break
+        case .none, .rectangle: break
         case .draped, .wrapped: addDraftPoint(point)
         case .ornaments:
             ornaments.append(Ornament(position: point, color: ornamentColor ?? OrnamentColor.allCases.randomElement()!,
                                       size: ornamentSize))
         case .outline: outlineObject(at: point)
         }
+    }
+
+    /// A dragged box (normalised corners, unmirrored): lights run tightly round its edge.
+    func addRectangle(from a: CGPoint, to b: CGPoint) {
+        let minX = min(a.x, b.x), maxX = max(a.x, b.x), minY = min(a.y, b.y), maxY = max(a.y, b.y)
+        guard maxX - minX > 0.01, maxY - minY > 0.01 else { return }
+        lightStrings.append(LightString(kind: .outline,
+                                        points: [CGPoint(x: minX, y: minY), CGPoint(x: maxX, y: minY),
+                                                 CGPoint(x: maxX, y: maxY), CGPoint(x: minX, y: maxY)],
+                                        closed: true))
     }
 
     func removeLights(_ id: UUID) { lightStrings.removeAll { $0.id == id } }

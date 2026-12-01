@@ -38,7 +38,9 @@ struct XorShift {
 struct Flake {
     var x: Float          // grid cells
     var y: Float          // grid cells, 0 = top
-    var vy: Float         // cells per frame @30fps
+    var vx: Float = 0     // current velocity, cells per frame @30fps
+    var vy: Float
+    var terminal: Float   // fall speed in still air
     var size: Float       // diameter in output pixels
     var phase: Float
     var depth: UInt8      // 0 far, 1 mid (all snow stays behind the person)
@@ -66,6 +68,8 @@ final class SnowSimulation {
     private let plate: UnsafeMutablePointer<Float>
     private let score: UnsafeMutablePointer<Float>
     private let gradient: UnsafeMutablePointer<Float>
+    /// Settled snow eased over time, so snow fades in/out instead of popping a whole cell at once.
+    let display: UnsafeMutablePointer<Float>
     private let seen: UnsafeMutablePointer<UInt8>       // plate pixel observed with nobody near it
     private let band: UnsafeMutablePointer<UInt8>
     /// Cells just above / beside the person. Surfaces here are ignored so snow can't pile on your head.
@@ -77,6 +81,7 @@ final class SnowSimulation {
     private var spawnAccumulator: Float = 0
     private var rng = XorShift()
     private var blockPerson = false
+    private var prefilled = false
 
     private let maxFlakes = 3000
 
@@ -95,6 +100,7 @@ final class SnowSimulation {
         plate = alloc(Float.self)
         score = alloc(Float.self)
         gradient = alloc(Float.self)
+        display = alloc(Float.self)
         seen = alloc(UInt8.self)
         band = alloc(UInt8.self)
         guardBand = alloc(UInt8.self)
@@ -102,12 +108,13 @@ final class SnowSimulation {
 
     deinit {
         for p in [snow, ledge, person, seen, band, guardBand] { p.deallocate() }
-        for p in [plate, score, gradient] { p.deallocate() }
+        for p in [plate, score, gradient, display] { p.deallocate() }
     }
 
     func reset() {
         snow.update(repeating: 0, count: count)
         flakes.removeAll(keepingCapacity: true)
+        prefilled = false
     }
 
     /// Forget the learned room (e.g. after moving the camera).
@@ -244,14 +251,36 @@ final class SnowSimulation {
             if flakes.count < maxFlakes { spawnFlake(params) }
         }
 
-        // Move flakes and land them.
+        // Start with the air already full of snow rather than a curtain falling from the top.
+        if !prefilled {
+            prefilled = true
+            let target = Int(params.intensity * params.intensity * 9 * 420)
+            for _ in 0..<min(target, maxFlakes) {
+                spawnFlake(params)
+                flakes[flakes.count - 1].y = rng.range(0, Float(H))
+            }
+        }
+
+        // Move flakes through a gusty, swirling air field, and land them.
         let accumulateProbability = 0.02 + 0.6 * params.accumulation * params.accumulation
+        let gust = params.wind * (0.65 + 0.35 * sinf(time * 0.23) + 0.2 * sinf(time * 0.61 + 1.7))
         var i = 0
         while i < flakes.count {
             var f = flakes[i]
             let depth = Float(f.depth)
-            let sway = sinf(time * (0.8 + f.phase * 0.12) + f.phase) * (0.1 + 0.08 * depth)
-            f.x += (params.wind * (0.4 + 0.5 * depth) + sway) * frameScale
+            let parallax: Float = 0.6 + 0.4 * depth          // distant flakes cross the frame more slowly
+            let (airX, airY) = air(x: f.x, y: f.y, gust: gust)
+            // Tumbling: a small, irregular side-to-side flutter and speed wobble.
+            let flutter = (sinf(time * (2.1 + f.phase * 0.35) + f.phase * 5)
+                           + 0.5 * sinf(time * (3.7 + f.phase * 0.2) + f.phase * 2)) * 0.05 * (1 + depth)
+            let targetVx = (airX + flutter) * parallax
+            let targetVy = f.terminal * (1 + 0.22 * sinf(time * 1.6 + f.phase * 3)) + airY * parallax
+            // Light flakes take a moment to catch up with the air (drag), which smooths everything.
+            let response = min(1, (0.07 + 0.05 * depth) * frameScale)
+            f.vx += (targetVx - f.vx) * response
+            f.vy += (targetVy - f.vy) * response
+            f.vy = max(f.vy, f.terminal * 0.25)
+            f.x += f.vx * frameScale
             let newY = f.y + f.vy * frameScale
             var remove = false
 
@@ -295,6 +324,22 @@ final class SnowSimulation {
         }
 
         settle(params: params)
+
+        // Ease the displayed snow toward the simulated snow.
+        let ease = min(1, 0.18 * frameScale)
+        for i in 0..<count {
+            let target: Float = snow[i] != 0 ? 1 : 0
+            display[i] += (target - display[i]) * ease
+        }
+    }
+
+    /// Smooth pseudo-turbulence (cells/frame): global gusts plus slowly drifting eddies,
+    /// so neighbouring flakes move together the way real snow does.
+    @inline(__always) private func air(x: Float, y: Float, gust: Float) -> (Float, Float) {
+        let sx = x * 0.045, sy = y * 0.045, t = time
+        let swirlX = sinf(sy * 1.7 + t * 0.9) + 0.6 * sinf(sx * 0.9 - sy * 1.3 + t * 0.55 + 2.1)
+        let swirlY = 0.5 * sinf(sx * 1.3 + t * 0.7 + 0.8) + 0.3 * sinf(sy * 2.1 - t * 0.4)
+        return (gust * 0.6 + swirlX * 0.09, swirlY * 0.06)
     }
 
     private func spawnFlake(_ params: SnowParams) {
@@ -309,7 +354,7 @@ final class SnowSimulation {
         case 0: (vy, size) = (rng.range(0.28, 0.5), rng.range(1.8, 3.4))
         default: (vy, size) = (rng.range(0.55, 0.85), rng.range(3.6, 6.0))
         }
-        flakes.append(Flake(x: x, y: rng.range(-8, -1), vy: vy, size: size,
+        flakes.append(Flake(x: x, y: rng.range(-8, -1), vx: params.wind * 0.4, vy: vy, terminal: vy, size: size,
                             phase: rng.range(0, 6.28), depth: depth, sticky: false))
     }
 
@@ -332,7 +377,7 @@ final class SnowSimulation {
                     // Lost its support (surface vanished / you moved): becomes a falling flake.
                     snow[i] = 0
                     if flakes.count < maxFlakes {
-                        flakes.append(Flake(x: Float(x) + 0.5, y: Float(y), vy: 0.9, size: 4.5,
+                        flakes.append(Flake(x: Float(x) + 0.5, y: Float(y), vy: 0.3, terminal: 0.8, size: 4.5,
                                             phase: rng.range(0, 6.28), depth: 1, sticky: true))
                     }
                     continue

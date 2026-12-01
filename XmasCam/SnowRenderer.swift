@@ -24,6 +24,7 @@ final class SnowRenderer {
     private let overlayScale: CGFloat = 0.5
     private let backContext: CGContext
     private let sprite: CGImage
+    private let softSprite: CGImage
     private let driftContext: CGContext
     private let lights: LightsRenderer
 
@@ -49,6 +50,7 @@ final class SnowRenderer {
         }
         backContext = makeContext()
         sprite = SnowRenderer.makeSprite(hardness: 0.45)
+        softSprite = SnowRenderer.makeSprite(hardness: 0.05)
         driftContext = CGContext(data: nil, width: ow, height: oh, bitsPerComponent: 8, bytesPerRow: 0,
                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
         lights = LightsRenderer(size: outputSize)
@@ -116,7 +118,16 @@ final class SnowRenderer {
             .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
     }
 
-    private func drawFlakes(_ flakes: [Flake], into ctx: CGContext, sizeScale: CGFloat) -> CIImage {
+    private func displayImage(_ source: UnsafeMutablePointer<Float>) -> CIImage {
+        let n = simWidth * simHeight
+        for i in 0..<n { gridBytes[i] = UInt8(max(0, min(255, source[i] * 255))) }
+        let image = CIImage(bitmapData: Data(bytes: gridBytes, count: n), bytesPerRow: simWidth,
+                            size: CGSize(width: simWidth, height: simHeight), format: .L8, colorSpace: nil)
+        let sx = outputSize.width / CGFloat(simWidth), sy = outputSize.height / CGFloat(simHeight)
+        return image.samplingLinear().transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+    }
+
+    private func drawFlakes(_ flakes: [Flake], into ctx: CGContext, sizeScale: CGFloat, time: Float) -> CIImage {
         let ow = CGFloat(ctx.width), oh = CGFloat(ctx.height)
         ctx.clear(CGRect(x: 0, y: 0, width: ow, height: oh))
         let cell = ow / CGFloat(simWidth)
@@ -124,8 +135,13 @@ final class SnowRenderer {
             let s = CGFloat(f.size) * overlayScale * sizeScale
             let px = CGFloat(f.x) * cell
             let py = oh - CGFloat(f.y) * cell
-            ctx.setAlpha(f.depth == 0 ? 0.7 : 0.95)
-            ctx.draw(sprite, in: CGRect(x: px - s / 2, y: py - s / 2, width: s, height: s))
+            // Flakes glint as they tumble; distant ones are softer and dimmer.
+            let glint = CGFloat(0.8 + 0.2 * sinf(time * (2.5 + f.phase * 0.5) + f.phase * 7))
+            ctx.setAlpha((f.depth == 0 ? 0.6 : 0.92) * glint)
+            // A touch of motion blur along the direction of travel.
+            let stretch = 1 + min(0.5, CGFloat(f.vy) * 0.35)
+            ctx.draw(f.depth == 0 ? softSprite : sprite,
+                     in: CGRect(x: px - s / 2, y: py - s * stretch / 2, width: s, height: s * stretch))
         }
         guard let cg = ctx.makeImage() else { return CIImage.empty() }
         return CIImage(cgImage: cg).transformed(by: CGAffineTransform(scaleX: 1 / overlayScale, y: 1 / overlayScale))
@@ -174,7 +190,7 @@ final class SnowRenderer {
         let clear = CIImage(color: .clear).cropped(to: R)
 
         // Settled snow: blur the blocky grid then re-threshold for soft, rounded drifts.
-        let soft = gridImage(sim.snow, nearest: false).clampedToExtent().applyingGaussianBlur(sigma: 2.6).cropped(to: R)
+        let soft = displayImage(sim.display).clampedToExtent().applyingGaussianBlur(sigma: 2.6).cropped(to: R)
         let k: CGFloat = 2.6, bias: CGFloat = -0.75
         let alpha = soft.applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": CIVector(x: k, y: 0, z: 0, w: 0),
@@ -196,7 +212,7 @@ final class SnowRenderer {
                 .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: glow])
                 .cropped(to: R)
         }
-        background = drawFlakes(sim.flakes, into: backContext, sizeScale: 0.5 * pow(4, CGFloat(params.flakeSize))).composited(over: background)
+        background = drawFlakes(sim.flakes, into: backContext, sizeScale: 0.5 * pow(4, CGFloat(params.flakeSize)), time: time).composited(over: background)
 
         // Put you back on top.
         let personMask = mask.clampedToExtent().applyingGaussianBlur(sigma: 1.5).cropped(to: R)

@@ -91,8 +91,10 @@ clearly, such as directly behind you, won't collect snow until it sees them.
 
 - **Lights round an object…**: click the object (a picture, a guitar, a lamp). XmasCam uses
   Vision's subject lifting to find its outline and strings lights all the way round it.
-- **Lights along an edge…**: click points along a path. The wire hangs between them.
-  Click the first point again to close a loop, for example round a picture frame.
+- **Lights in a rectangle…**: drag a box (round a picture frame, a window, a shelf) and
+  lights run neatly round its edge.
+- **Lights along points…**: click points along any path. The wire hangs between them.
+  Click the first point again to close a loop.
 - **Lights wrapped round something…**: click from one end of a guitar neck (or a banister,
   plant stem…) to the other. Set *Wrap thickness* to match it. Bulbs on the far side are dimmer.
 - **Hang ornaments…**: click to hang baubles. Choose a colour (or random) and a size.

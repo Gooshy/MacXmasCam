@@ -29,7 +29,9 @@ xcodebuild -project XmasCam.xcodeproj -scheme XmasCam -configuration Release \
   -derivedDataPath build CURRENT_PROJECT_VERSION="$BUILD_NUMBER" "${EXTRA[@]}" build -quiet
 
 pkill -x XmasCam 2>/dev/null || true
+for _ in {1..50}; do pgrep -x XmasCam >/dev/null || break; sleep 0.1; done
 rm -rf /Applications/XmasCam.app
 ditto build/Build/Products/Release/XmasCam.app /Applications/XmasCam.app
-open /Applications/XmasCam.app
+# A freshly copied app can take a moment to register with Launch Services.
+for _ in {1..10}; do open /Applications/XmasCam.app 2>/dev/null && break; sleep 0.5; done
 echo "Installed /Applications/XmasCam.app (build $BUILD_NUMBER)"
