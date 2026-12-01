@@ -15,6 +15,13 @@ final class ExtensionInstaller: NSObject, ObservableObject, OSSystemExtensionReq
     private var identifier: String { (Bundle.main.bundleIdentifier ?? "XmasCam") + ".Extension" }
     private var pollTimer: Timer?
     private var propertiesRequest: OSSystemExtensionRequest?
+    private var autoUpdateAttempted = false
+
+    /// Version of the extension bundled inside this copy of the app.
+    private var embeddedVersion: String? {
+        let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/SystemExtensions/\(identifier).systemextension")
+        return Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+    }
 
     override init() {
         super.init()
@@ -59,9 +66,15 @@ final class ExtensionInstaller: NSObject, ObservableObject, OSSystemExtensionReq
 
     func request(_ request: OSSystemExtensionRequest, foundProperties properties: [OSSystemExtensionProperties]) {
         let live = properties.filter { !$0.isUninstalling }
-        if live.contains(where: \.isEnabled) {
+        if let enabled = live.first(where: \.isEnabled) {
             state = .enabled
             if !busy { status = "" }
+            // This app carries a newer virtual camera than the one installed: update it automatically.
+            if let embeddedVersion, enabled.bundleVersion != embeddedVersion, !busy, !autoUpdateAttempted {
+                autoUpdateAttempted = true
+                install()
+                status = "Updating the virtual camera…"
+            }
         } else if live.contains(where: \.isAwaitingUserApproval) {
             state = .awaitingApproval
         } else {

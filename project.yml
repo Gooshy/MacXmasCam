@@ -57,7 +57,7 @@ targets:
         CFBundlePackageType: $(PRODUCT_BUNDLE_PACKAGE_TYPE)
         NSSystemExtensionUsageDescription: Provides the XmasCam virtual camera that video-call apps can use.
         CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleVersion: $(XMASCAM_EXTENSION_VERSION)
         CMIOExtension:
           CMIOExtensionMachServiceName: $(TeamIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
     entitlements:

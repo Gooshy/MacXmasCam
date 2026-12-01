@@ -17,6 +17,8 @@ xcodegen generate --quiet
 
 # A fresh build number each time so macOS replaces the installed extension.
 BUILD_NUMBER=$(date +%s)
+# The extension's version only changes when its code does, so it isn't reinstalled on every build.
+EXTENSION_VERSION=$(cat XmasCamExtension/*.swift | cksum | cut -d' ' -f1)
 EXTRA=()
 if [[ "${1:-}" == "--preview" ]]; then
   EXTRA=(CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
@@ -26,7 +28,7 @@ else
 fi
 
 xcodebuild -project XmasCam.xcodeproj -scheme XmasCam -configuration Release \
-  -derivedDataPath build CURRENT_PROJECT_VERSION="$BUILD_NUMBER" "${EXTRA[@]}" build -quiet
+  -derivedDataPath build CURRENT_PROJECT_VERSION="$BUILD_NUMBER" XMASCAM_EXTENSION_VERSION="$EXTENSION_VERSION" "${EXTRA[@]}" build -quiet
 
 pkill -x XmasCam 2>/dev/null || true
 for _ in {1..50}; do pgrep -x XmasCam >/dev/null || break; sleep 0.1; done

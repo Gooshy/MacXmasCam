@@ -48,11 +48,12 @@ final class ExtensionDeviceSource: NSObject, CMIOExtensionDeviceSource {
         CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault, codecType: kCVPixelFormatType_32BGRA,
                                        width: kWidth, height: kHeight, extensions: nil,
                                        formatDescriptionOut: &formatDescription)
-        let frameDuration = CMTime(value: 1, timescale: kFrameRate)
+        // Offer 30 and 60 fps; the XmasCam app sends whichever its camera is running at.
+        let frame30 = CMTime(value: 1, timescale: 30), frame60 = CMTime(value: 1, timescale: 60)
         let streamFormat = CMIOExtensionStreamFormat(formatDescription: formatDescription!,
-                                                     maxFrameDuration: frameDuration,
-                                                     minFrameDuration: frameDuration,
-                                                     validFrameDurations: nil)
+                                                     maxFrameDuration: frame30,
+                                                     minFrameDuration: frame60,
+                                                     validFrameDurations: [frame30, frame60])
 
         streamSource = ExtensionStreamSource(localizedName: "XmasCam.Video",
                                              streamID: UUID(uuidString: "6A1F3E2C-7B9D-4C8E-A5F1-2D3B4C5D6E80")!,
@@ -230,18 +231,20 @@ final class ExtensionStreamSource: NSObject, CMIOExtensionStreamSource {
 
     var formats: [CMIOExtensionStreamFormat] { [streamFormat] }
     var activeFormatIndex: Int = 0
+    var frameDuration = CMTime(value: 1, timescale: 30)
 
     var availableProperties: Set<CMIOExtensionProperty> { [.streamActiveFormatIndex, .streamFrameDuration] }
 
     func streamProperties(forProperties properties: Set<CMIOExtensionProperty>) throws -> CMIOExtensionStreamProperties {
         let props = CMIOExtensionStreamProperties(dictionary: [:])
         if properties.contains(.streamActiveFormatIndex) { props.activeFormatIndex = 0 }
-        if properties.contains(.streamFrameDuration) { props.frameDuration = CMTime(value: 1, timescale: kFrameRate) }
+        if properties.contains(.streamFrameDuration) { props.frameDuration = frameDuration }
         return props
     }
 
     func setStreamProperties(_ streamProperties: CMIOExtensionStreamProperties) throws {
         if let index = streamProperties.activeFormatIndex { activeFormatIndex = index }
+        if let duration = streamProperties.frameDuration { frameDuration = duration }
     }
 
     func authorizedToStartStream(for client: CMIOExtensionClient) -> Bool { true }
@@ -267,6 +270,7 @@ final class ExtensionStreamSink: NSObject, CMIOExtensionStreamSource {
 
     var formats: [CMIOExtensionStreamFormat] { [streamFormat] }
     var activeFormatIndex: Int = 0
+    var frameDuration = CMTime(value: 1, timescale: 30)
 
     var availableProperties: Set<CMIOExtensionProperty> {
         [.streamActiveFormatIndex, .streamFrameDuration, .streamSinkBufferQueueSize,
@@ -276,7 +280,7 @@ final class ExtensionStreamSink: NSObject, CMIOExtensionStreamSource {
     func streamProperties(forProperties properties: Set<CMIOExtensionProperty>) throws -> CMIOExtensionStreamProperties {
         let props = CMIOExtensionStreamProperties(dictionary: [:])
         if properties.contains(.streamActiveFormatIndex) { props.activeFormatIndex = 0 }
-        if properties.contains(.streamFrameDuration) { props.frameDuration = CMTime(value: 1, timescale: kFrameRate) }
+        if properties.contains(.streamFrameDuration) { props.frameDuration = frameDuration }
         if properties.contains(.streamSinkBufferQueueSize) { props.sinkBufferQueueSize = 1 }
         if properties.contains(.streamSinkBuffersRequiredForStartup) { props.sinkBuffersRequiredForStartup = 1 }
         return props
@@ -284,6 +288,7 @@ final class ExtensionStreamSink: NSObject, CMIOExtensionStreamSource {
 
     func setStreamProperties(_ streamProperties: CMIOExtensionStreamProperties) throws {
         if let index = streamProperties.activeFormatIndex { activeFormatIndex = index }
+        if let duration = streamProperties.frameDuration { frameDuration = duration }
     }
 
     func authorizedToStartStream(for client: CMIOExtensionClient) -> Bool {

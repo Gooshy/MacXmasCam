@@ -692,6 +692,10 @@ struct SetupTab: View {
                 ForEach(pipeline.cameras, id: \.uniqueID) { Text($0.localizedName).tag($0.uniqueID) }
             }
             Toggle("Mirror the preview", isOn: $pipeline.params.mirrorPreview)
+            Toggle("Smooth 60 fps", isOn: $pipeline.params.smooth60)
+            Hint(text: pipeline.cameraMode.isEmpty
+                 ? "Needs a camera that supports it, like a Logitech Brio. Uses more power."
+                 : "Camera running at \(pipeline.cameraMode). 60 fps needs a camera that supports it, like a Logitech Brio.")
             Hint(text: "Mirroring only affects this window. Others in your call see you the right way round.")
             HStack {
                 Text("Frame rate").font(.callout)

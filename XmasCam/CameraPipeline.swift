@@ -18,6 +18,7 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
     @Published var params = SnowParams() {
         didSet {
             paramsLock.withLock { sharedParams = params }
+            if oldValue.smooth60 != params.smooth60 { configureSession() }
             if let data = try? JSONEncoder().encode(params) { UserDefaults.standard.set(data, forKey: "snowParams") }
         }
     }
@@ -44,6 +45,8 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
     @Published private(set) var fps: Double = 0
     @Published private(set) var virtualCameraConnected = false
     @Published private(set) var cameraDenied = false
+    /// What the camera is actually doing, e.g. "1280×720 at 60 fps".
+    @Published private(set) var cameraMode = ""
 
     let displayLayer = AVSampleBufferDisplayLayer()
 
@@ -354,6 +357,7 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
     private func configureSession() {
         let id = selectedCameraID
+        let wants60 = params.smooth60
         sessionQueue.async {
             guard let device = AVCaptureDevice(uniqueID: id),
                   let input = try? AVCaptureDeviceInput(device: device) else { return }
@@ -368,20 +372,57 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
                 if self.session.canAddOutput(self.output) { self.session.addOutput(self.output) }
             }
             self.session.commitConfiguration()
-            self.lockFrameRate(device)
+            self.lockFrameRate(device, fps: wants60 ? 60 : 30)
             if !self.session.isRunning { self.session.startRunning() }
             self.videoQueue.async { self.sim.relearnScene() }
         }
     }
 
-    /// Ask for a steady 30 fps. Built-in cameras otherwise drop to ~15 fps in dim light to brighten the image.
-    private func lockFrameRate(_ device: AVCaptureDevice) {
-        let target = CMTime(value: 1, timescale: 30)
-        guard device.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.maxFrameRate >= 30 && $0.minFrameRate <= 30 }),
-              (try? device.lockForConfiguration()) != nil else { return }
-        device.activeVideoMinFrameDuration = target
-        device.activeVideoMaxFrameDuration = target
-        device.unlockForConfiguration()
+    /// Lock a steady frame rate. Built-in cameras otherwise drop to ~15 fps in dim light to brighten the image.
+    /// For 60 fps, pick the smallest 16:9 format of at least 1280×720 that can do it (e.g. a Logitech Brio's 720p60).
+    private func lockFrameRate(_ device: AVCaptureDevice, fps: Double) {
+        func supports(_ f: AVCaptureDevice.Format, _ rate: Double) -> AVFrameRateRange? {
+            f.videoSupportedFrameRateRanges.first { $0.maxFrameRate >= rate - 0.5 && $0.minFrameRate <= rate + 0.5 }
+        }
+        func dims(_ f: AVCaptureDevice.Format) -> CMVideoDimensions { CMVideoFormatDescriptionGetDimensions(f.formatDescription) }
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        defer { device.unlockForConfiguration() }
+
+        var note = ""
+        if fps > 30 {
+            let candidates = device.formats.filter { f in
+                let d = dims(f)
+                return d.width >= 1280 && d.height >= 720 && supports(f, fps) != nil
+            }
+            let best = candidates.min { a, b in
+                let da = dims(a), db = dims(b)
+                let wideA = abs(Double(da.width) / Double(da.height) - 16.0 / 9) < 0.01
+                let wideB = abs(Double(db.width) / Double(db.height) - 16.0 / 9) < 0.01
+                if wideA != wideB { return wideA }
+                return Int(da.width) * Int(da.height) < Int(db.width) * Int(db.height)
+            }
+            if let best, let range = supports(best, fps) {
+                device.activeFormat = best
+                device.activeVideoMinFrameDuration = range.minFrameDuration
+                device.activeVideoMaxFrameDuration = range.minFrameDuration
+                let d = dims(best)
+                publishCameraMode("\(d.width)×\(d.height) at \(Int(range.maxFrameRate.rounded())) fps")
+                return
+            }
+            note = " (this camera can't do 60)"
+        }
+        if let range = supports(device.activeFormat, 30) {
+            let target = CMTime(value: 1, timescale: 30)
+            let clamped = max(min(target, range.maxFrameDuration), range.minFrameDuration)
+            device.activeVideoMinFrameDuration = clamped
+            device.activeVideoMaxFrameDuration = clamped
+        }
+        let d = dims(device.activeFormat)
+        publishCameraMode("\(d.width)×\(d.height) at 30 fps\(note)")
+    }
+
+    private func publishCameraMode(_ mode: String) {
+        DispatchQueue.main.async { self.cameraMode = mode }
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {

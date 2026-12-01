@@ -12,6 +12,7 @@ struct SnowParams: Equatable, Codable {
     var snowOnPerson = false          // let snow settle on your head and shoulders
     var showSurfaces = false          // debug: tint detected surfaces red
     var mirrorPreview = true
+    var smooth60 = false              // run the camera at 60 fps when it supports it
 
     // Corner drifts
     var cornerDrifts = true

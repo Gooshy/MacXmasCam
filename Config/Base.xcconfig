@@ -8,4 +8,8 @@ XMASCAM_BUNDLE_PREFIX = com.example.xmascam
 // Your Apple Developer Team ID (Xcode → Settings → Accounts, or developer.apple.com → Membership).
 DEVELOPMENT_TEAM =
 
+// The camera extension's version. build.sh sets it from a checksum of the extension's sources so
+// macOS only replaces the installed extension when it actually changes.
+XMASCAM_EXTENSION_VERSION = 1
+
 #include? "Local.xcconfig"

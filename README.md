@@ -90,7 +90,11 @@ The status card at the top of the sidebar shows whether the virtual camera is li
 
 ### Setup tab
 
-Virtual camera install checklist, camera source, preview mirroring and frame rate.
+Virtual camera install checklist (it updates itself as you go), camera source, preview mirroring,
+and **Smooth 60 fps**, which runs cameras that support it (such as a Logitech Brio at 720p60) at
+60 fps. XmasCam prefers an external webcam and remembers the one you choose.
+
+When you update the app, it updates the virtual camera automatically if the extension changed.
 
 ### Decorations tab
 
