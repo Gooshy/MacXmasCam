@@ -1,4 +1,6 @@
-# MacXmasCam ❄︎
+<p align="center"><img src="Design/icon-256.png" width="128" alt="XmasCam icon"></p>
+
+<h1 align="center">MacXmasCam</h1>
 
 A native macOS virtual camera that turns your video calls into a winter scene:
 
@@ -170,6 +172,7 @@ use the old DAL plug-ins.
 | `XmasCamExtension/ExtensionProvider.swift` | The camera extension: device, source and sink streams, placeholder frame |
 | `project.yml` | XcodeGen project definition. Edit this, not the generated `.xcodeproj` |
 | `Config/` | Shared and local (gitignored) build settings |
+| `Design/` | App icon source art and `make-icon.swift`, which trims it into the icon |
 
 ## Troubleshooting
 

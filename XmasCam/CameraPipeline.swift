@@ -3,12 +3,17 @@ import Combine
 import CoreImage
 import QuartzCore
 import Vision
+import os
 
 /// Webcam → person segmentation → snow simulation → composite → virtual camera + preview.
 final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     @Published private(set) var cameras: [AVCaptureDevice] = []
     @Published var selectedCameraID: String = "" {
-        didSet { if oldValue != selectedCameraID { configureSession() } }
+        didSet {
+            guard oldValue != selectedCameraID else { return }
+            if !selectedCameraID.isEmpty { UserDefaults.standard.set(selectedCameraID, forKey: "cameraID") }
+            configureSession()
+        }
     }
     @Published var params = SnowParams() {
         didSet {
@@ -71,6 +76,17 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
     private let sequenceHandler = VNSequenceRequestHandler()
 
     private var started = false
+    private let visionQueue = DispatchQueue(label: "xmascam.vision", qos: .userInitiated)
+    private let visionLock = NSLock()
+    private var visionBusy = false
+    private var visionPass = 0
+    private var latestMask: CVPixelBuffer?
+    private var latestHands: [HandCircle] = []
+    private var lastVisionDuration: CFTimeInterval = 0
+    private var stageTimes: [CFTimeInterval] = [0, 0, 0, 0]
+    private var stageFrames = 0
+    private var lastTimingLog: CFTimeInterval = 0
+    private let perfLog = Logger(subsystem: "XmasCam", category: "perf")
     private var lastFrameTime: CFTimeInterval = 0
     private var fpsFrames = 0
     private var fpsWindowStart: CFTimeInterval = 0
@@ -93,6 +109,7 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
         syncLights()
         displayLayer.videoGravity = .resizeAspect
         sink.onConnectionChange = { [weak self] connected in
+            self?.perfLog.notice("virtual camera \(connected ? "connected" : "disconnected", privacy: .public)")
             DispatchQueue.main.async { self?.virtualCameraConnected = connected }
         }
     }
@@ -104,8 +121,7 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
             DispatchQueue.main.async {
                 guard granted else { self.cameraDenied = true; return }
                 self.refreshCameras()
-                let preferred = self.cameras.first { $0.deviceType == .builtInWideAngleCamera } ?? self.cameras.first
-                if let preferred { self.selectedCameraID = preferred.uniqueID }
+                self.chooseCamera()
             }
         }
         NotificationCenter.default.addObserver(forName: AVCaptureDevice.wasConnectedNotification, object: nil, queue: .main) { [weak self] _ in
@@ -122,6 +138,29 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
             mediaType: .video, position: .unspecified)
         // Never offer our own virtual camera as an input: instant feedback loop.
         cameras = discovery.devices.filter { !$0.localizedName.contains("XmasCam") }
+        // If the camera in use was unplugged, move to the next best one.
+        if !selectedCameraID.isEmpty, !cameras.contains(where: { $0.uniqueID == selectedCameraID }) { chooseCamera() }
+        // A camera you chose before (e.g. your Brio) was just plugged back in: switch back to it.
+        if let saved = UserDefaults.standard.string(forKey: "cameraID"), saved != selectedCameraID,
+           cameras.contains(where: { $0.uniqueID == saved }) {
+            selectedCameraID = saved
+        }
+    }
+
+    /// The camera you picked last time if it's connected, otherwise an external webcam, otherwise the built-in one.
+    private func chooseCamera() {
+        let saved = UserDefaults.standard.string(forKey: "cameraID")
+        let pick = cameras.first { $0.uniqueID == saved }
+            ?? cameras.first { $0.deviceType == .external }
+            ?? cameras.first { $0.deviceType == .builtInWideAngleCamera }
+            ?? cameras.first
+        guard let pick, pick.uniqueID != selectedCameraID else { return }
+        let remembered = saved
+        selectedCameraID = pick.uniqueID
+        // Falling back temporarily shouldn't overwrite the camera you actually prefer.
+        if let remembered, pick.uniqueID != remembered, !cameras.contains(where: { $0.uniqueID == remembered }) {
+            UserDefaults.standard.set(remembered, forKey: "cameraID")
+        }
     }
 
     /// Saved settings laid over the current defaults, so settings added in newer versions keep their defaults.
@@ -329,9 +368,20 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
                 if self.session.canAddOutput(self.output) { self.session.addOutput(self.output) }
             }
             self.session.commitConfiguration()
+            self.lockFrameRate(device)
             if !self.session.isRunning { self.session.startRunning() }
             self.videoQueue.async { self.sim.relearnScene() }
         }
+    }
+
+    /// Ask for a steady 30 fps. Built-in cameras otherwise drop to ~15 fps in dim light to brighten the image.
+    private func lockFrameRate(_ device: AVCaptureDevice) {
+        let target = CMTime(value: 1, timescale: 30)
+        guard device.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.maxFrameRate >= 30 && $0.minFrameRate <= 30 }),
+              (try? device.lockForConfiguration()) != nil else { return }
+        device.activeVideoMinFrameDuration = target
+        device.activeVideoMaxFrameDuration = target
+        device.unlockForConfiguration()
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
@@ -343,13 +393,15 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
         let dt = lastFrameTime == 0 ? 1.0 / 30.0 : min(max(now - lastFrameTime, 1.0 / 120.0), 0.1)
         lastFrameTime = now
 
-        // 1. Where is the person?
-        let requests: [VNRequest] = p.cornerDrifts ? [segmentation, handPose] : [segmentation]
-        try? sequenceHandler.perform(requests, on: pixelBuffer)
-        let maskBuffer = segmentation.results?.first?.pixelBuffer
+        var marks: [CFTimeInterval] = [CACurrentMediaTime()]
+        // 1. Where is the person? Vision runs on its own queue (it's the slowest step) and we use
+        //    its most recent result, so it never holds up the frame rate.
+        let source = CIImage(cvPixelBuffer: pixelBuffer)
+        startVision(on: pixelBuffer, sourceExtent: source.extent, trackHands: p.cornerDrifts)
+        let (maskBuffer, latestHands) = visionLock.withLock { (latestMask, latestHands) }
+        marks.append(CACurrentMediaTime())
 
         // 2. Normalise camera + mask to 1280×720.
-        let source = CIImage(cvPixelBuffer: pixelBuffer)
         let camera = renderer.aspectFill(source)
         let mask: CIImage
         if let maskBuffer {
@@ -363,16 +415,28 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
         // 3. Learn the room, step the snow.
         renderer.sampleScene(camera: camera, mask: mask)
+        marks.append(CACurrentMediaTime())
         sim.updateScene(lum: renderer.lumBytes, mask: renderer.maskBytes, sensitivity: p.sensitivity)
         sim.step(params: p, dt: Float(dt))
-        let hands = p.cornerDrifts ? handCircles(sourceExtent: source.extent) : []
+        let hands = p.cornerDrifts ? latestHands : []
         if p.cornerDrifts { drifts.step(params: p, hands: hands, dt: Float(dt)) }
         lightsTime += Float(dt)
+        marks.append(CACurrentMediaTime())
 
         // 4. Composite and ship.
         guard let out = renderer.compose(camera: camera, mask: mask, sim: sim, drifts: drifts,
                                          lightStrings: lightStrings, ornaments: ornaments, time: lightsTime, hands: hands, params: p),
               let frame = makeSampleBuffer(out) else { return }
+        marks.append(CACurrentMediaTime())
+        for k in 0..<4 { stageTimes[k] += marks[k + 1] - marks[k] }
+        stageFrames += 1
+        if stageFrames == 300 {
+            let ms = stageTimes.map { String(format: "%.1f", $0 / 300 * 1000) }
+            let interval = String(format: "%.1f", (now - lastTimingLog) / 300 * 1000)
+            let visionMs = String(format: "%.1f", visionLock.withLock { lastVisionDuration } * 1000)
+            perfLog.notice("timing ms visionAsync=\(visionMs, privacy: .public) wait=\(ms[0], privacy: .public) sample=\(ms[1], privacy: .public) sim=\(ms[2], privacy: .public) compose=\(ms[3], privacy: .public) frameInterval=\(interval, privacy: .public)")
+            stageTimes = [0, 0, 0, 0]; stageFrames = 0; lastTimingLog = now
+        }
         sink.send(frame)
 
         let videoRenderer = displayLayer.sampleBufferRenderer
@@ -385,6 +449,32 @@ final class CameraPipeline: NSObject, ObservableObject, AVCaptureVideoDataOutput
             fpsFrames = 0
             fpsWindowStart = now
             DispatchQueue.main.async { self.fps = value }
+        }
+    }
+
+    private func startVision(on pixelBuffer: CVPixelBuffer, sourceExtent: CGRect, trackHands: Bool) {
+        let busy = visionLock.withLock { () -> Bool in
+            if visionBusy { return true }
+            visionBusy = true
+            return false
+        }
+        guard !busy else { return }
+        visionQueue.async {
+            let start = CACurrentMediaTime()
+            self.visionPass += 1
+            // Hands move less critically than your outline: track them every other pass.
+            let doHands = trackHands && self.visionPass % 2 == 0
+            let requests: [VNRequest] = doHands ? [self.segmentation, self.handPose] : [self.segmentation]
+            try? self.sequenceHandler.perform(requests, on: pixelBuffer)
+            let mask = self.segmentation.results?.first?.pixelBuffer
+            let hands = doHands ? self.handCircles(sourceExtent: sourceExtent) : nil
+            let duration = CACurrentMediaTime() - start
+            self.visionLock.withLock {
+                if let mask { self.latestMask = mask }
+                if let hands { self.latestHands = hands } else if !trackHands { self.latestHands = [] }
+                self.lastVisionDuration = duration
+                self.visionBusy = false
+            }
         }
     }
 

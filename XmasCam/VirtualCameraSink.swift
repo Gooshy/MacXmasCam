@@ -45,8 +45,9 @@ final class VirtualCameraSink {
     private func connect() {
         for device in devices() where name(of: device) == deviceName {
             let streams = objectIDs(of: device, selector: kCMIODevicePropertyStreams)
-            // Direction 1 = input to the device, i.e. our sink.
-            guard let sink = streams.first(where: { uint32(of: $0, selector: kCMIOStreamPropertyDirection) == 1 })
+            // Find our sink by name ("XmasCam.Video.Sink"); direction values aren't reliable across
+            // macOS versions (camera-extension sinks report 0 here, sources 1).
+            guard let sink = streams.first(where: { (name(of: $0) ?? "").hasSuffix(".Sink") })
                     ?? (streams.count > 1 ? streams[1] : nil) else { continue }
 
             var queueRef: Unmanaged<CMSimpleQueue>?

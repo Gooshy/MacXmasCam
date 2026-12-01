@@ -653,28 +653,38 @@ struct SetupTab: View {
 
     var body: some View {
         Card(title: "Virtual camera", icon: "video.fill", tint: pipeline.virtualCameraConnected ? .pine : .orange) {
+            let installed = installer.state == .awaitingApproval || installer.state == .enabled
             VStack(alignment: .leading, spacing: 12) {
-                Step(number: 1, title: "Install the XmasCam camera", done: pipeline.virtualCameraConnected) {
+                Step(number: 1, title: "Install the XmasCam camera", done: installed) {
                     Button(installer.busy ? "Installing…" : "Install") { installer.install() }
                         .disabled(installer.busy)
                 }
-                Step(number: 2, title: "Allow it in System Settings", done: pipeline.virtualCameraConnected) {
+                Step(number: 2, title: "Allow it in System Settings", done: installer.state == .enabled,
+                     active: installer.state == .awaitingApproval) {
                     Button("Open") {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
                             NSWorkspace.shared.open(url)
                         }
                     }
+                    .disabled(!installed)
                 }
-                Step(number: 3, title: "Choose “XmasCam” in Zoom, Meet or Teams", done: false) { EmptyView() }
+                Step(number: 3, title: pipeline.virtualCameraConnected ? "Connected and sending snow" : "Connecting…",
+                     done: pipeline.virtualCameraConnected, active: installer.state == .enabled) { EmptyView() }
             }
             if !installer.status.isEmpty {
                 Label(installer.status, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Hint(text: "Keep this app running during calls. It does the snow. Closing the window is fine.")
-            Button("Uninstall virtual camera", role: .destructive) { installer.uninstall() }
-                .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
-                .disabled(installer.busy)
+            if pipeline.virtualCameraConnected {
+                Hint(text: "Choose “XmasCam” as the camera in Zoom, Meet, Teams or FaceTime. Keep this app running during calls (closing the window is fine).")
+            } else {
+                Hint(text: "This updates by itself. There's no need to restart anything after allowing it.")
+            }
+            if installed {
+                Button("Uninstall virtual camera", role: .destructive) { installer.uninstall() }
+                    .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
+                    .disabled(installer.busy)
+            }
         }
 
         Card(title: "Camera", icon: "camera.fill") {
@@ -700,12 +710,14 @@ struct Step<Accessory: View>: View {
     let number: Int
     let title: String
     let done: Bool
+    var active: Bool = false
     @ViewBuilder var accessory: Accessory
 
     var body: some View {
         HStack(spacing: 10) {
             ZStack {
-                Circle().fill(done ? Color.pine : Color.primary.opacity(0.08)).frame(width: 22, height: 22)
+                Circle().fill(done ? Color.pine : active ? Color.orange.opacity(0.25) : Color.primary.opacity(0.08))
+                    .frame(width: 22, height: 22)
                 if done {
                     Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
                 } else {
@@ -714,7 +726,10 @@ struct Step<Accessory: View>: View {
             }
             Text(title).font(.callout).foregroundStyle(done ? .secondary : .primary)
             Spacer()
-            if !done { accessory.controlSize(.small) }
+            if !done {
+                if active && Accessory.self == EmptyView.self { ProgressView().controlSize(.small) }
+                accessory.controlSize(.small)
+            }
         }
     }
 }
